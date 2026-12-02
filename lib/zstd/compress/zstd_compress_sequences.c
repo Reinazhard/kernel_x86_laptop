@@ -12,6 +12,7 @@
  /*-*************************************
  *  Dependencies
  ***************************************/
+#include "../common/bmi2.h"
 #include "zstd_compress_sequences.h"
 
 /*
@@ -301,6 +302,7 @@ ZSTD_encodeSequences_body(
     FSE_CState_t  stateOffsetBits;
     FSE_CState_t  stateLitLength;
 
+    assert(MEM_32bits() || !longOffsets);
     RETURN_ERROR_IF(
         ERR_isError(BIT_initCStream(&blockStream, dst, dstCapacity)),
         dstSize_tooSmall, "not enough space remaining");
@@ -316,17 +318,20 @@ ZSTD_encodeSequences_body(
     if (MEM_32bits()) BIT_flushBits(&blockStream);
     BIT_addBits(&blockStream, sequences[nbSeq-1].mlBase, ML_bits[mlCodeTable[nbSeq-1]]);
     if (MEM_32bits()) BIT_flushBits(&blockStream);
-    if (longOffsets) {
-        U32 const ofBits = ofCodeTable[nbSeq-1];
-        unsigned const extraBits = ofBits - MIN(ofBits, STREAM_ACCUMULATOR_MIN-1);
-        if (extraBits) {
-            BIT_addBits(&blockStream, sequences[nbSeq-1].offBase, extraBits);
-            BIT_flushBits(&blockStream);
-        }
-        BIT_addBits(&blockStream, sequences[nbSeq-1].offBase >> extraBits,
-                    ofBits - extraBits);
+    if (MEM_32bits() && longOffsets) {
+	    U32 const ofBits = ofCodeTable[nbSeq - 1];
+	    unsigned const extraBits =
+		    ofBits - MIN(ofBits, STREAM_ACCUMULATOR_MIN - 1);
+	    if (extraBits) {
+		    BIT_addBits(&blockStream, sequences[nbSeq - 1].offBase,
+				extraBits);
+		    BIT_flushBits(&blockStream);
+	    }
+	    BIT_addBits(&blockStream, sequences[nbSeq - 1].offBase >> extraBits,
+			ofBits - extraBits);
     } else {
-        BIT_addBits(&blockStream, sequences[nbSeq-1].offBase, ofCodeTable[nbSeq-1]);
+	    BIT_addBits(&blockStream, sequences[nbSeq - 1].offBase,
+			ofCodeTable[nbSeq - 1]);
     }
     BIT_flushBits(&blockStream);
 
@@ -354,18 +359,21 @@ ZSTD_encodeSequences_body(
             if (MEM_32bits() && ((llBits+mlBits)>24)) BIT_flushBits(&blockStream);
             BIT_addBits(&blockStream, sequences[n].mlBase, mlBits);
             if (MEM_32bits() || (ofBits+mlBits+llBits > 56)) BIT_flushBits(&blockStream);
-            if (longOffsets) {
-                unsigned const extraBits = ofBits - MIN(ofBits, STREAM_ACCUMULATOR_MIN-1);
-                if (extraBits) {
-                    BIT_addBits(&blockStream, sequences[n].offBase, extraBits);
-                    BIT_flushBits(&blockStream);                            /* (7)*/
-                }
-                BIT_addBits(&blockStream, sequences[n].offBase >> extraBits,
-                            ofBits - extraBits);                            /* 31 */
-            } else {
-                BIT_addBits(&blockStream, sequences[n].offBase, ofBits);     /* 31 */
-            }
-            BIT_flushBits(&blockStream);                                    /* (7)*/
+	    if (MEM_32bits() && longOffsets) {
+		    unsigned const extraBits =
+			    ofBits - MIN(ofBits, STREAM_ACCUMULATOR_MIN - 1);
+		    if (extraBits) {
+			    BIT_addBits(&blockStream, sequences[n].offBase,
+					extraBits);
+			    BIT_flushBits(&blockStream); /* (7)*/
+		    }
+		    BIT_addBits(&blockStream, sequences[n].offBase >> extraBits,
+				ofBits - extraBits); /* 31 */
+	    } else {
+		    BIT_addBits(&blockStream, sequences[n].offBase,
+				ofBits); /* 31 */
+	    }
+	    BIT_flushBits(&blockStream);                                    /* (7)*/
             DEBUGLOG(7, "remaining space : %i", (int)(blockStream.endPtr - blockStream.ptr));
     }   }
 
@@ -415,6 +423,10 @@ ZSTD_encodeSequences_bmi2(
                                     sequences, nbSeq, longOffsets);
 }
 
+#else
+
+#define ZSTD_encodeSequences_bmi2 ZSTD_encodeSequences_default
+
 #endif
 
 size_t ZSTD_encodeSequences(
@@ -425,15 +437,13 @@ size_t ZSTD_encodeSequences(
             SeqDef const* sequences, size_t nbSeq, int longOffsets, int bmi2)
 {
     DEBUGLOG(5, "ZSTD_encodeSequences: dstCapacity = %u", (unsigned)dstCapacity);
-#if DYNAMIC_BMI2
-    if (bmi2) {
-        return ZSTD_encodeSequences_bmi2(dst, dstCapacity,
-                                         CTable_MatchLength, mlCodeTable,
-                                         CTable_OffsetBits, ofCodeTable,
-                                         CTable_LitLength, llCodeTable,
-                                         sequences, nbSeq, longOffsets);
+    if (ZSTD_USE_BMI2(bmi2)) {
+	    return ZSTD_encodeSequences_bmi2(dst, dstCapacity,
+					     CTable_MatchLength, mlCodeTable,
+					     CTable_OffsetBits, ofCodeTable,
+					     CTable_LitLength, llCodeTable,
+					     sequences, nbSeq, longOffsets);
     }
-#endif
     (void)bmi2;
     return ZSTD_encodeSequences_default(dst, dstCapacity,
                                         CTable_MatchLength, mlCodeTable,
